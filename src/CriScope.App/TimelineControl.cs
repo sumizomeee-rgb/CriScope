@@ -388,15 +388,41 @@ public sealed partial class TimelineControl : Control
             if(Mode=="Mixing"&&MixingMaxScroll>0&&MixingScrollTrack.Contains(p)&&e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             { var thumb=MixingScrollThumb;_scrollGrab=thumb.Contains(p)?p.Y-thumb.Y:thumb.Height/2;_scrollDragging=true;SetMixingScrollFromPointer(p.Y);e.Pointer.Capture(this);e.Handled=true;return; }
             _panning=_space||e.GetCurrentPoint(this).Properties.IsMiddleButtonPressed;
+            if(!_panning && GrabEdge(p,e))return;
+            if(!_panning && Mode=="Timeline" && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            {
+                Peer=null;
+                SetViewport(Start,End);
+            }
             if(_panning||e.KeyModifiers.HasFlag(KeyModifiers.Shift)){_drag=p;_dragEnd=End;e.Pointer.Capture(this);return;}
             var expand=_expandHits.LastOrDefault(h=>h.rect.Contains(p));
             if(expand.key!=null){ToggleExpansion(expand.key);return;}
             var hit=_hits.LastOrDefault(h=>h.rect.Contains(p));
+            if(Mode=="Timeline")
+            {
+                // The inspector can open and reflow the plot between clicks.
+                if(e.ClickCount==2 && _lastPress!=null && Selected==_lastPress)
+                { ZoomCue(_lastPress);e.Handled=true;return; }
+                _lastPress=hit.item;
+                if(hit.item!=null && Selected!=null && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+                { CompareWith(hit.item);e.Handled=true;return; }
+                Peer=null;
+            }
             if(hit.item!=null){Selected=hit.item;EventSelected?.Invoke(hit.item);}else{Selected=null;SetSelection(null,null);SelectionCleared?.Invoke();}
             InvalidateVisual();
         };
         PointerMoved += (_,e) => {
             var p=e.GetPosition(this);
+            if(Mode=="Timeline")
+            {
+                _probeX=p.Y>=28 && p.Y<=Bounds.Height-28?p.X:null;
+                if(_resizeSelection)
+                {
+                    SetSelection(_fixedEdge,At(p.X));
+                    e.Handled=true;return;
+                }
+                InvalidateVisual();
+            }
             if(_spatialPanStart is {} previous)
             { PanSpatial(p-previous);_spatialPanStart=p;e.Handled=true;return; }
             if(_drag==null&&!_spatialScrollDragging&&!_scrollDragging&&TimeAxisToggleVisible&&TimeAxisToggleBounds.Contains(p))
@@ -426,7 +452,8 @@ public sealed partial class TimelineControl : Control
             else{SelectionStart=Start+Math.Clamp((start.X-LabelWidth)/PlotWidth,0,1)*ViewSpan;SelectionEnd=Start+Math.Clamp((p.X-LabelWidth)/PlotWidth,0,1)*ViewSpan;}
             ViewChanged?.Invoke();InvalidateVisual();
         };
-        PointerExited += (_,_)=>{SetHoveredTrack(null);SetAxisToggleHovered(false);SetHoveredToggle(null);SetHoveredLink(null);Cursor=null;ToolTip.SetTip(this,null);};
+        PointerExited += (_,_)=>{_probeX=null;InvalidateVisual();SetHoveredTrack(null);SetAxisToggleHovered(false);SetHoveredToggle(null);SetHoveredLink(null);Cursor=null;ToolTip.SetTip(this,null);};
+        PointerCaptureLost += (_,_)=>_resizeSelection=false;
         PointerReleased += (_,e)=>{_drag=null;_spatialPanStart=null;_scrollDragging=false;_spatialScrollDragging=false;e.Pointer.Capture(null);};
         PointerCaptureLost += (_,_)=>{_spatialPanStart=null;_drag=null;_spatialScrollDragging=false;_scrollDragging=false;};
         KeyDown += (_,e)=>{if(Mode=="Location"&&e.Key is Key.F or Key.Home){FitSpatial();e.Handled=true;}else if(Mode=="Location"&&e.Key==Key.C){FocusListeners();e.Handled=true;}else if(e.Key==Key.Enter&&_axisKeyboardFocus&&TimeAxisToggleVisible){SelectTimeAxis(!PreferWallTime);e.Handled=true;}else if(e.Key==Key.Escape&&Mode=="Location"&&_spatialExpandedKey!=null){CloseSpatialList();e.Handled=true;}else if(e.Key==Key.Space){_space=true;e.Handled=true;}};
@@ -463,6 +490,7 @@ public sealed partial class TimelineControl : Control
         base.Render(c);c.FillRectangle(Palette.Canvas,new Rect(Bounds.Size));_links.Clear();_hits.Clear();_playbackTips.Clear();_relatedCueBounds.Clear();_expandHits.Clear();_toggleHits.Clear();_spatialHits.Clear();_spatialListHits.Clear();_spatialCueTips.Clear();SpatialMarkers.Clear();_trackRows.Clear();_majorGridXs.Clear();SpatialOverlayBounds=default;SpatialOverlayMaxScroll=0;_spatialExpandedKey=null;
         if(Events.Length==0&&SupplementMetrics.Length==0&&SpatialHistory==null){Empty(c,Mode=="Timeline"?PlaybackEmptyTitle:"等待声音到来",Mode=="Timeline"?PlaybackEmptyDescription:"在游戏音频调试中开启 CriScope 采集，或从右上角打开记录。");return;}
         if(Mode=="Location"){DrawLocations(c);return;}if(Mode=="Mixing"){DrawMixing(c);DrawScrollHint(c);return;}
+        _lastTickRight=0;
         var axisStart=Math.Max(TimeOrigin,Start);
         var clockAtStart=ShowingWallTime?ClockTimeAt?.Invoke(axisStart):null;
         if(clockAtStart is { } clockStart)
@@ -480,7 +508,7 @@ public sealed partial class TimelineControl : Control
         }
         else
         {
-            double step=Math.Pow(10,Math.Floor(Math.Log10(ViewSpan/8)));if(ViewSpan/step>16)step*=5;else if(ViewSpan/step>10)step*=2;
+            double step=WallTickStep(ViewSpan,PlotWidth);
             for(double t=Math.Max(TimeOrigin,TimeOrigin+Math.Ceiling((Start-TimeOrigin)/step)*step);t<=End;t+=step)
                 DrawRulerMark(c,X(t),Stamp(t));
             if(Mode=="Timeline")DrawMinorRulerMarks(c,axisStart-TimeOrigin,End-TimeOrigin,step,seconds=>X(TimeOrigin+seconds));
@@ -488,7 +516,7 @@ public sealed partial class TimelineControl : Control
         c.DrawLine(new Pen(Palette.Border),new Point(0,UiMetrics.TimelineRulerHeight),new Point(Bounds.Width,UiMetrics.TimelineRulerHeight));
         DrawTimeAxisToggle(c);
         // Guides are background geometry: cards, labels and event markers must paint above them.
-        if(SelectionStart is {} a&&SelectionEnd is {} b&&Math.Abs(a-b)>.000001){var l=Math.Clamp(X(Math.Min(a,b)),LabelWidth,LabelWidth+PlotWidth);var r=Math.Clamp(X(Math.Max(a,b)),LabelWidth,LabelWidth+PlotWidth);c.DrawRectangle(null,new Pen(Palette.Selection,1.5),new Rect(l,35,Math.Max(0,r-l),Math.Max(0,Bounds.Height-64)));}
+        if(Mode!="Timeline"&&SelectionStart is {} a&&SelectionEnd is {} b&&Math.Abs(a-b)>.000001){var l=Math.Clamp(X(Math.Min(a,b)),LabelWidth,LabelWidth+PlotWidth);var r=Math.Clamp(X(Math.Max(a,b)),LabelWidth,LabelWidth+PlotWidth);c.DrawRectangle(null,new Pen(Palette.Selection,1.5),new Rect(l,35,Math.Max(0,r-l),Math.Max(0,Bounds.Height-64)));}
         if(Selected is {} selected&&selected.time>=Start&&selected.time<=End) {
             var x=X(selected.time);
             if(Mode=="AISAC")
@@ -499,7 +527,9 @@ public sealed partial class TimelineControl : Control
             else c.DrawLine(new Pen(Mode=="Timeline"?Palette.Muted:Palette.Selection,Mode=="Timeline"?.6:1),new Point(x,35),new Point(x,Bounds.Height-28));
         }
         if(Mode=="AISAC")DrawControls(c);else if(Mode=="Performance")DrawResources(c);else DrawTracks(c);
-        c.FillRectangle(Palette.Canvas,new Rect(0,Bounds.Height-28,Bounds.Width,28));Text(c,"Ctrl 缩放 · 空格拖动 · Shift 选区",16,Bounds.Height-20,size:10);
+        if(Mode=="Timeline")DrawMeasurement(c);
+        c.FillRectangle(Palette.Canvas,new Rect(0,Bounds.Height-28,Bounds.Width,28));
+        Text(c,Mode=="Timeline"?"双击聚焦    Ctrl + 点击对比    Shift 拖选    Ctrl + 滚轮缩放    空格拖动":"Ctrl 缩放 · 空格拖动 · Shift 选区",16,Bounds.Height-22,size:11);
         if(Live)Text(c,SourceConnected?"实时":"已断开",Bounds.Width-64,Bounds.Height-21,SourceConnected?Palette.Good:Palette.Request,10);
     }
     private void DrawRulerMark(DrawingContext c,double x,string label)
@@ -507,9 +537,13 @@ public sealed partial class TimelineControl : Control
         _majorGridXs.Add(x);
         c.DrawLine(new Pen(Palette.TimelineGrid,Mode=="Timeline"?.5:.6),new Point(x,34),new Point(x,Bounds.Height-28));
         c.DrawLine(new Pen(Palette.Muted,.8),new Point(x,28),new Point(x,34));
-        using(c.PushClip(new Rect(LabelWidth,0,Math.Max(0,Bounds.Width-LabelWidth),34)))
-            Text(c,label,x+4,9,size:11);
+        var width=TextWidth(label,12);
+        var left=Math.Clamp(x-width/2,LabelWidth,Math.Max(LabelWidth,Bounds.Width-width-4));
+        if(left<_lastTickRight+6)return;
+        Text(c,label,left,8,size:12);
+        _lastTickRight=left+width;
     }
+    private double _lastTickRight;
     private void DrawMinorRulerMarks(DrawingContext c,double first,double last,double step,Func<double,double> map)
     {
         if(PlotWidth*step/ViewSpan<45)return;
@@ -524,8 +558,8 @@ public sealed partial class TimelineControl : Control
 
     private void DrawTracks(DrawingContext c)
     {
-        Text(c,"播放实例",16,45,Palette.Muted,11);
-        Text(c,"声音活动",LabelWidth+10,45,Palette.Muted,11);
+        Text(c,"播放实例",16,43,Palette.Text,13);
+        if(Peer==null && SelectionStart==null)Text(c,"声音活动",LabelWidth+10,44,Palette.Muted,12);
         c.DrawLine(new Pen(Palette.TimelineGrid,.7),new Point(LabelWidth,34),new Point(LabelWidth,Bounds.Height-28));
         var groups=PlaybackGroups();
         if(PlaybackEmptyVisible){Empty(c,PlaybackEmptyTitle,PlaybackEmptyDescription);return;}
@@ -542,7 +576,7 @@ public sealed partial class TimelineControl : Control
             double h=PlaybackRowHeight+(expanded?Math.Max(1,voiceRows.Length)*VoiceRowHeight:0);
             if(!VisibleRow(y,h)){y+=h;row+=1+(expanded?Math.Max(1,voiceRows.Length):0);continue;}
             var selectedId=Selected?.entity=="voice"?Selected.parentId:Selected?.objectId;
-            bool selected=selectedId==group.Id;
+            bool selected=selectedId==group.Id || CueId(Peer)==group.Id;
             DrawTrackRow(c,y,PlaybackRowHeight,row++,selected);
             var categories=CategoriesFor(group,anchor);
             var primaryCategory=PrimaryCategoryFor(group,categories);
@@ -551,14 +585,14 @@ public sealed partial class TimelineControl : Control
             using(c.PushTransform(Matrix.CreateTranslation(15,y+18)))
                 c.DrawGeometry(null,new Pen(Palette.Muted,1.2),expanded?ExpandedChevron:CollapsedChevron);
             using(c.PushClip(new Rect(29,y+2,LabelWidth-39,20)))
-                Text(c,Elide(group.Name,LabelWidth-42,13),30,y+5,Palette.Text,13);
+                Text(c,Elide(group.Name,LabelWidth-42,14),30,y+4,selected?Palette.Selection:Palette.Text,14);
             var status=!SourceConnected&&group.ActiveVoiceCount>0?"已断开 · 保留最后状态":group.StatusLabel;
             var duration=group.DurationAt(End);
-            var durationText=duration is {} seconds?seconds.ToString("0.000",CultureInfo.InvariantCulture)+" 秒":"";
+            var durationText=duration is {} seconds?DurationLabel(seconds):"";
             var categoryText=string.Join(" / ",categories.Select(e=>e.name));
             var summary=string.Join(" · ",new[]{status,durationText}.Where(text=>text.Length>0));
             using(c.PushClip(new Rect(29,y+20,LabelWidth-39,20)))
-                Text(c,Elide(summary,LabelWidth-40,11),30,y+26,Palette.Muted,11);
+                Text(c,Elide(summary,LabelWidth-40,12),30,y+25,Palette.Muted,12);
             string FullStamp(double time)=>ClockTimeAt?.Invoke(time) is { } wall
                 ? wall.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff",CultureInfo.InvariantCulture):Stamp(time);
             var endedLabel=group.EndedAt??group.InstanceEndedAt;
@@ -611,7 +645,7 @@ public sealed partial class TimelineControl : Control
                 c.DrawLine(new Pen(Palette.Border,.8),new Point(28,y+VoiceRowHeight/2),new Point(35,y+VoiceRowHeight/2));
                 Text(c,"Voice "+voiceNumber,40,y+7,Palette.Muted,11);
                 var state=range.Gap!=null?"采集中断":stop!=null?"已结束":group.End!=null?"实例已结束":SourceConnected?"播放中":"已断开";
-                var detail=range.Gap!=null?"采集中断":range.UnknownStart?"起点未记录":stop!=null?(stop.time-begin.time).ToString("0.000",CultureInfo.InvariantCulture)+" 秒":state;
+                var detail=range.Gap!=null?"采集中断":range.UnknownStart?"起点未记录":stop!=null?DurationLabel(stop.time-begin.time):state;
                 using(c.PushClip(new Rect(94,y+3,LabelWidth-104,VoiceRowHeight-4)))
                     Text(c,Elide(detail,LabelWidth-106,10),94,y+8,range.Continues&&SourceConnected?Palette.Request:Palette.Muted,10);
                 DrawActivity(c,range,y,VoiceRowHeight,categoryBrush,voiceSelected,true);
@@ -641,12 +675,13 @@ public sealed partial class TimelineControl : Control
     {
         var rect=new Rect(1,y+1,Math.Max(0,Bounds.Width-23),height-2);
         _trackRows.Add(rect);
-        if(selected){c.FillRectangle(Palette.AccentSurface,rect);c.FillRectangle(Palette.Selection,new Rect(0,y+1,2,height-2));}
+        if(selected){c.FillRectangle(Palette.AccentSurface,rect);c.FillRectangle(Palette.Selection,new Rect(0,y+1,3,height-2));}
         else if(_hoverTrackRect==rect)c.FillRectangle(Palette.WorkspaceHover,rect);
         else if(row%2==0)c.FillRectangle(Palette.Alternate,new Rect(0,y,Math.Max(0,Bounds.Width-22),height));
         foreach(var x in _majorGridXs)
             c.DrawLine(new Pen(Palette.TimelineGrid,.5),new Point(x,y),new Point(x,y+height));
         c.DrawLine(new Pen(Palette.TimelineGrid,.7),new Point(LabelWidth,y),new Point(LabelWidth,y+height));
+        c.DrawLine(new Pen(Palette.Border,.6),new Point(8,y+height),new Point(Bounds.Width-22,y+height));
         if(Selected is {} cursor&&cursor.time>=Start&&cursor.time<=End)
             c.DrawLine(new Pen(Palette.Muted,.6),new Point(X(cursor.time),y),new Point(X(cursor.time),y+height));
     }

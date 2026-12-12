@@ -71,6 +71,7 @@ public sealed partial class Session : IDisposable
     public long Evicted { get; private set; }
     public double LastTime { get; private set; }
     public long Watermark { get { lock(gate) return watermark; } }
+    public double OldestRetainedTime { get { lock(gate) return events.TryPeek(out var first)?first.time:LastTime; } }
     public Session(WireEvent hello, TimeProvider? timeProvider = null) { Id=hello.session; Name=hello.name; Platform=hello.platform; Pid=hello.pid; Source=string.IsNullOrWhiteSpace(hello.source)?"CRI SDK":hello.source; Endpoint=hello.detail; ClientId=hello.clientId; Machine=hello.machine; CaptureId=hello.captureId; Channel=hello.channel; busSamplesAreEventTriggered=hello.detail?.Contains(EventTriggeredBusPolicy,StringComparison.Ordinal)==true; clock=timeProvider??TimeProvider.System; RestoreClock(hello); }
     public WireEvent[] Snapshot() { lock(gate) return events.ToArray(); }
     public bool FlushRecordingForRead()

@@ -45,6 +45,36 @@ public sealed partial class MainWindow
         SelectEvent(item); _timeline.FocusEvent(item);
         UpdateRange();
     }
+    private void AddPlaybackActions(StackPanel details,PlaybackGroup playback)
+    {
+        var panel=new StackPanel { Tag="cue-actions:"+playback.Id };
+        panel.Children.Add(InspectorSection("关联分析","section:analysis"));
+        var actions=new WrapPanel {Orientation=Orientation.Horizontal};
+        void Link(string label,IconKind icon,Action action)
+        {
+            var button=Action(label,action);
+            button.Padding=new Thickness(6,3);
+            button.Content=new StackPanel {Orientation=Orientation.Horizontal,Spacing=5,
+                Children={VisualLanguage.Glyph(icon,_p.Selection,15),Label(label,12,_p.Selection)}};
+            actions.Children.Add(button);
+        }
+        Link("关联日志",IconKind.Log,()=>ShowRelatedLog(playback.Id));
+        if(playback.Request!=null)
+        {
+            Link("同名实例",IconKind.CueSheet,()=>
+            {
+                RememberPosition();
+                if(_backButton!=null)_backButton.IsVisible=true;
+                _categoryId="";_categoryName="";_filterException=null;
+                _timeline.VerticalOffset=0;_timeline.Peer=null;
+                _filter.Text="cue="+playback.Name;
+                UpdateEvents();Fit();
+            });
+        }
+        Link("聚焦",IconKind.Locate,()=>{if(_selected is {} selected)_timeline.ZoomCue(selected);});
+        panel.Children.Add(actions);
+        details.Children.Add(panel);
+    }
     private void FilterCategory(WireEvent category)
     {
         RememberPosition(); _categoryId = category.objectId; _categoryName = category.name;

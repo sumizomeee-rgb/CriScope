@@ -48,6 +48,11 @@ public sealed partial class MainWindow : Window
     private Grid _body = null!;
     private Border _inspector = null!;
     private Button _detailsToggle = null!;
+    private Border _sessionList = null!, _sessionRail = null!;
+    private Grid _workspaceBar = null!, _toolbar = null!;
+    private Button _clientsToggle = null!;
+    private bool? _clientsExpanded;
+    private TimelineOverview? _overview;
     private readonly bool _animateInterface = SystemAnimationsEnabled();
     private string _sessionSignature = "!";
     private string _mode = "Timeline";
@@ -97,6 +102,7 @@ public sealed partial class MainWindow : Window
         public double End = 30, Span = 30;
         public bool Live = true;
         public WireEvent? Selected;
+        public WireEvent? Peer;
         public double? SelectionStart, SelectionEnd;
         public string[] ControlKinds = ["aisac", "selector", "block", "beat", "sequence"];
         public bool ShowSources = true, ShowListeners = true, ShowBase;
@@ -110,7 +116,7 @@ public sealed partial class MainWindow : Window
         Title = "CriScope · 音频观测";
         ExtendClientAreaToDecorationsHint = true;
         WindowDecorations = WindowDecorations.BorderOnly;
-        ExtendClientAreaTitleBarHeightHint = 36;
+        ExtendClientAreaTitleBarHeightHint = 52;
         CanResize = true;
         ShowInTaskbar = true;
         Icon = new WindowIcon(Avalonia.Platform.AssetLoader.Open(new Uri("avares://CriScope/Assets/criscope.ico")));
@@ -154,6 +160,7 @@ public sealed partial class MainWindow : Window
             if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.F) { _filter.Focus(); e.Handled = true; }
             else if (e.Key == Key.Home && e.Source is not TextBox) { Fit(); e.Handled = true; }
             else if (e.Key == Key.L && e.Source is not TextBox) { ReturnLive(); Refresh(); e.Handled = true; }
+            else if (e.Key == Key.Escape && _timeline.Peer!=null) { _timeline.Peer=null; UpdateRange();_timeline.InvalidateVisual();e.Handled=true; }
             else if (e.Key == Key.Escape && _showInspector) { _showInspector = false; Responsive(); e.Handled = true; }
             else if (e.Key == Key.Escape) { _filter.Text = ""; _timeline.SetSelection(null, null); UpdateEvents(); e.Handled = true; }
         };
@@ -173,8 +180,8 @@ public sealed partial class MainWindow : Window
     }
     private Button WorkspaceTab(string text, Action action, bool selected)
     {
-        var tab = new Button { Content = Label(text,13,selected?_p.Text:_p.Muted),
-            Padding = new Thickness(12,0), Height = UiMetrics.NavigationHeight,
+        var tab = new Button { Content = Label(text,14,selected?_p.Selection:_p.Text),
+            Padding = new Thickness(10,0), Height = UiMetrics.NavigationHeight,
             Background = Brushes.Transparent, BorderBrush = selected?_p.Selection:Brushes.Transparent,
             BorderThickness = new Thickness(0,0,0,2), CornerRadius = new CornerRadius(0),
             Tag = "workspace:"+text };
@@ -214,20 +221,21 @@ public sealed partial class MainWindow : Window
         _rebuilding = true;
         RequestedThemeVariant = _p.Light ? ThemeVariant.Light : ThemeVariant.Dark;
         Background = _p.Canvas;
-        var root = new Grid { RowDefinitions = new RowDefinitions("36,64,*,Auto") };
-        root.Children.Add(new WindowTitleBar(this, _p));
-        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(22,0) };
-        var identity = new StackPanel { Spacing=3, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,20,0) };
-        _sessionTitle = Label("开始一次音频观测",18); _sessionTitle.FontWeight=FontWeight.SemiBold;
+        var root = new Grid { RowDefinitions = new RowDefinitions("52,Auto,*,Auto") };
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(14,0,10,0) };
+        var identity = new Grid { ColumnDefinitions=new ColumnDefinitions("Auto,*"), ColumnSpacing=12, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,12,0) };
+        _sessionTitle = Label("音频观测",14); _sessionTitle.FontWeight=FontWeight.SemiBold;
+        _sessionTitle.MaxWidth=210;
         _sessionTitle.TextTrimming=TextTrimming.CharacterEllipsis;
         _sessionSubtitle = Label("连接游戏，或打开已有记录",12,_p.Muted);
         _sessionSubtitle.TextTrimming=TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(_sessionSubtitle,1);
         identity.Children.Add(_sessionTitle); identity.Children.Add(_sessionSubtitle); top.Children.Add(identity);
         _states = Label("等待连接",12,_p.Muted); _states.Margin=new Thickness(0,0,20,0);
         _states.MaxWidth=300; _states.TextTrimming=TextTrimming.CharacterEllipsis;
         Grid.SetColumn(_states,1); top.Children.Add(_states);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var importLog=Action("导入日志…", async () =>
+        async void ImportLog()
         {
             try
             {
@@ -237,7 +245,8 @@ public sealed partial class MainWindow : Window
                 if (files.Count > 0 && files[0].TryGetLocalPath() is { } path) Load(path);
             }
             catch (Exception ex) { _error = ex.Message; }
-        });
+        }
+        var importLog=Action("导入日志…",ImportLog);
         ToolTip.SetTip(importLog,"选择一个 CriScope 日志文件，在左侧新增只读历史会话；不会移动或修改原文件");
         var openLogDirectory=Action("打开日志目录", OpenLogDirectory);
         var export=_exportButton=Action("导出问题包…",async()=>await ExportProblem(),true);
@@ -252,7 +261,8 @@ public sealed partial class MainWindow : Window
         var menu=new Flyout {Content=new StackPanel {Spacing=UiMetrics.Space1,MinWidth=176,Children={importLog,openLogDirectory}}};
         more.Flyout=menu;importLog.Click+=(_,_)=>menu.Hide();openLogDirectory.Click+=(_,_)=>menu.Hide();actions.Children.Add(export);actions.Children.Add(more);
         actions.Children.Add(IconAction(_p.Light?"切换到深色":"切换到浅色",_p.Light?IconKind.Moon:IconKind.Sun,()=>{SaveView();_p=new Palette(!_p.Light);_timeAxisPreferences.SaveLightTheme(_p.Light);Build();RestoreView();Refresh();}));
-        Grid.SetColumn(actions, 2); top.Children.Add(actions); var topSurface = Surface(top, _p.Shell); Grid.SetRow(topSurface, 1); root.Children.Add(topSurface);
+        Grid.SetColumn(actions, 2); top.Children.Add(actions);
+        root.Children.Add(new WindowTitleBar(this, _p, top));
 
         _body = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*,Auto") };
         var side = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
@@ -265,21 +275,28 @@ public sealed partial class MainWindow : Window
         _sessions = new StackPanel { Spacing = 3 };
         var scroll = new ScrollViewer { Content = _sessions, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         Grid.SetRow(scroll, 1); side.Children.Add(scroll);
-        _body.Children.Add(Surface(side, _p.Panel));
+        _sessionList=Surface(side,_p.Panel);
+        _sessionList.BorderThickness=new Thickness(0,0,1,0);
+        _body.Children.Add(_sessionList);
+        var rail=new StackPanel {Spacing=10,Margin=new Thickness(0,10),HorizontalAlignment=HorizontalAlignment.Center};
+        rail.Children.Add(IconAction("展开连接与记录",IconKind.Clients,ToggleClients));
+        rail.Children.Add(IconAction("导入历史日志",IconKind.ClockTime,ImportLog));
+        _sessionRail=Surface(rail,_p.Panel);_sessionRail.BorderThickness=new Thickness(0,0,1,0);
+        _body.Children.Add(_sessionRail);
 
-        var main = _main = new Grid { RowDefinitions = new RowDefinitions(_diagnostics
-            ? $"{UiMetrics.NavigationHeight},{UiMetrics.ToolbarHeight},*,28,260"
-            : $"{UiMetrics.NavigationHeight},{UiMetrics.ToolbarHeight},*,28,0") };
+        var main = _main = new Grid { RowDefinitions = new RowDefinitions($"Auto,0,*,Auto,{(_diagnostics?260:0)}") };
         var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(12, 0, UiMetrics.Space2, 0) };
         foreach (var (id, title) in new[] { ("Timeline", "声音时间线"), ("AISAC", "控制"), ("Mixing", "混音"), ("Location", "空间"), ("Performance", "资源"), ("Logs", "事件日志") })
         {
             var mode = id;
             nav.Children.Add(WorkspaceTab(title, () => { _mode = mode; SaveView(); Build(); RestoreView(); Refresh(); }, _mode == id));
         }
-        var workspaceBar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var workspaceBar = _workspaceBar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), RowDefinitions=new RowDefinitions("Auto,Auto") };
         _backButton=Action("返回上一位置",Back);_backButton.IsVisible=_navigation.Count>0;
         _backButton.Content=Label("← 返回",12,_p.Text);
         nav.Children.Insert(0,_backButton);
+        _clientsToggle=IconAction("连接与记录",IconKind.Clients,ToggleClients);
+        nav.Children.Insert(0,_clientsToggle);
         var navViewport = new ScrollViewer { Content = nav, ClipToBounds = true,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
@@ -291,11 +308,11 @@ public sealed partial class MainWindow : Window
         _detailsToggle.PointerExited += (_, _) => UpdateDetailsToggle();
         _detailsToggle.Click += (_, _) => { _showInspector = !_showInspector; Responsive(); };
         drawers.Children.Add(_detailsToggle);
-        Grid.SetColumn(drawers,1); workspaceBar.Children.Add(drawers);
-        main.Children.Add(Surface(workspaceBar, _p.Canvas));
-        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"), Margin = new Thickness(UiMetrics.PanelInset, 8) };
+        Grid.SetColumn(drawers,2); workspaceBar.Children.Add(drawers);
+        var header=Surface(workspaceBar,_p.Canvas);Grid.SetRow(header,1);root.Children.Add(header);
+        var toolbar = _toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"), Margin = new Thickness(12, 6),VerticalAlignment=VerticalAlignment.Center };
         _filter = new TextBox { PlaceholderText = _mode=="Location" ? "搜索音源（保留监听点）" : "搜索声音、对象或参数", FontSize = 13, Background = _p.Alternate, BorderBrush = _p.Border, BorderThickness=new Thickness(1), CornerRadius=new CornerRadius(5), MinHeight=34, MinWidth = 120 };
-        _filter.TextChanged += (_, _) => { if (!_rebuilding) { _filterException=null; UpdateEvents(); } };
+        _filter.TextChanged += (_, _) => { if (!_rebuilding) { _filterException=null; UpdateEvents(); UpdateRange(); } };
         _categoryChip=Action("清除筛选",()=>{_categoryId="";_categoryName="";_filterException=null;UpdateEvents();});
         _categoryChip.MaxWidth=150;_categoryChip.Padding=new Thickness(8,4);_categoryChip.Margin=new Thickness(0,0,8,0);
         _categoryChip.IsVisible=_categoryId.Length>0;toolbar.Children.Add(_categoryChip);
@@ -331,20 +348,29 @@ public sealed partial class MainWindow : Window
         if(_mode is "Location" or "Mixing")_windowRange.IsVisible=false;
         if(_mode=="Mixing")fit.IsVisible=false;
         ToolTip.SetTip(fit, _mode=="Location" ? "空间全览（F）：自动容纳全部已显示点，不改变历史时刻" : "一次性缩放到当前保留的事件范围，并暂停跟随；不停止采集");
-        Grid.SetRow(toolbar, 1); main.Children.Add(toolbar);
+        workspaceBar.Children.Add(toolbar);
         if(_mode=="Logs"){toolbar.IsVisible=false;main.RowDefinitions[1].Height=new GridLength(0);}
-        _timeline = new TimelineControl { Palette = _p, Mode = _mode, TimeOrigin = _session?.TimeOrigin ?? 0, PreferWallTime = _preferWallTimeAxis };
+        _timeline = new TimelineControl { Palette = _p, Mode = _mode, TimeOrigin = _session?.TimeOrigin ?? 0,
+            RetainedFrom=_timeline?.RetainedFrom??0, PreferWallTime = _preferWallTimeAxis };
         _timeline.ResolveSettingEvidence = TimelineSettingRelationship;
         _timeline.EventSelected += SelectEvent;
         _timeline.PlaybackRequested += item=>Navigate("Timeline",item);
         _timeline.TimeAxisModeChanged += wall=>{_preferWallTimeAxis=wall;_timeAxisPreferences.Save(wall);};
-        _timeline.SelectionCleared += () => { _selected = null; Inspector(); };
-        _timeline.ViewChanged += () => { if (!_timeline.Live) _playing = false; _live.Content = ButtonContent(_timeline.Live ? "暂停跟随" : "返回实时"); UpdateRange(); UpdateEvents(); };
+        _timeline.SelectionCleared += () => { _selected = null; Inspector(); UpdateRange(); };
+        _timeline.ViewChanged += () =>
+        {
+            if (!_timeline.Live) _playing = false;
+            if(_categoryId.Length>0 || _mode!="Timeline")UpdateEvents();
+            UpdateRange();
+        };
+        _overview = _mode=="Timeline" ? new TimelineOverview(_timeline,_p) : null;
+        if(_overview!=null)main.Children.Add(_overview);
         Grid.SetRow(_timeline, 2); main.Children.Add(_timeline);
         _timeline.IsVisible=_mode!="Logs";
-        _range = Label("", 11, _p.Muted); _range.Margin = new Thickness(16, 0);
+        _range = Label("", 12, _p.Muted); _range.Margin = new Thickness(16, 0);
+        _range.TextTrimming=TextTrimming.CharacterEllipsis;
         ToolTip.SetTip(_range,"时间窗口可包含已结束的历史记录；钟表时间由接收锚点估算");
-        var rangeBorder = Surface(_range, _p.Canvas); Grid.SetRow(rangeBorder, 3); main.Children.Add(rangeBorder);
+        var rangeBorder = Surface(_range, _p.Alternate); rangeBorder.MinHeight=36;rangeBorder.IsVisible=_mode!="Logs";Grid.SetRow(rangeBorder, 3); main.Children.Add(rangeBorder);
         var eventLog=BuildEventLog();
         Grid.SetRow(eventLog,_mode=="Logs"?2:4); main.Children.Add(eventLog);
         if(_mode=="Logs"){main.RowDefinitions[4].Height=new GridLength(0);main.RowDefinitions[3].Height=new GridLength(0);_range.IsVisible=false;}
@@ -412,12 +438,31 @@ public sealed partial class MainWindow : Window
     {
         if (_body == null) return;
         var wide = Bounds.Width >= 1260;
+        var stacked=Bounds.Width<1150 && _mode!="Logs";
+        Grid.SetColumn(_toolbar,stacked?0:1);
+        Grid.SetRow(_toolbar,stacked?1:0);
+        Grid.SetColumnSpan(_toolbar,stacked?3:1);
+        _workspaceBar.ColumnDefinitions[0].Width=stacked?GridLength.Star:GridLength.Auto;
+        _workspaceBar.ColumnDefinitions[1].Width=stacked?GridLength.Auto:GridLength.Star;
+        _sessionTitle.MaxWidth=wide?240:142;
         _body.ColumnDefinitions[2].Width = GridLength.Auto;
         _inspector.Width = _showInspector ? InspectorWidth() : 0;
         _inspector.Opacity = _showInspector ? 1 : 0;
         _inspector.IsEnabled = _showInspector;
-        _body.ColumnDefinitions[0].Width = new GridLength(!wide && _showInspector ? 0 : Bounds.Width < 1100 ? 175 : 220);
+        var hidden=!wide&&_showInspector;
+        var expanded=!hidden&&(_clientsExpanded??(_session==null||_sessions.Children.Count>1));
+        _sessionList.IsVisible=expanded;
+        _sessionRail.IsVisible=!hidden&&!expanded;
+        _clientsToggle.IsVisible=!_sessionRail.IsVisible;
+        ToolTip.SetTip(_clientsToggle,expanded?"收起连接与记录":"展开连接与记录");
+        _body.ColumnDefinitions[0].Width = new GridLength(hidden?0:expanded?(wide?214:184):48);
         UpdateDetailsToggle();
+    }
+    private void ToggleClients()
+    {
+        _clientsExpanded=!_sessionList.IsVisible;
+        if(_clientsExpanded==true&&Bounds.Width<1260)_showInspector=false;
+        Responsive();
     }
     private double InspectorWidth() => Bounds.Width >= 1260 ? 372 : 344;
     private void UpdateDetailsToggle()
@@ -433,13 +478,14 @@ public sealed partial class MainWindow : Window
         if (_session == null) return;
         _views[_session] = new ViewState { Filter = _filter.Text ?? "", End = _timeline.End, Span = _timeline.Span, Live = _timeline.Live, Selected = _selected, SelectionStart = _timeline.SelectionStart, SelectionEnd = _timeline.SelectionEnd,
             SpatialFocus=_timeline.SpatialFocusId, SpatialView=_timeline.SpatialView.Clone(), SpatialHistory=_timeline.SpatialHistory, CategoryId=_categoryId, CategoryName=_categoryName, FilterException=_filterException, Vertical=_timeline.VerticalOffset, Expanded=_timeline.ExpandedKeys, Inspector=_showInspector,
-            ControlKinds=_timeline.ControlKinds.ToArray(), ShowSources=_timeline.ShowSources, ShowListeners=_timeline.ShowDistanceListeners, ShowBase=_timeline.ShowBaseListeners };
+            Peer=_timeline.Peer, ControlKinds=_timeline.ControlKinds.ToArray(), ShowSources=_timeline.ShowSources, ShowListeners=_timeline.ShowDistanceListeners, ShowBase=_timeline.ShowBaseListeners };
     }
     private void RestoreView()
     {
         if (_session == null || !_views.TryGetValue(_session, out var v)) return;
         _timeline.SpatialFocusId=v.SpatialFocus; _timeline.SpatialView=v.SpatialView.Clone(); _timeline.SpatialHistory=v.SpatialHistory; _filter.Text = v.Filter; _categoryId=v.CategoryId; _categoryName=v.CategoryName; _filterException=v.FilterException; _timeline.VerticalOffset=v.Vertical; _timeline.ExpandedKeys=v.Expanded; _showInspector=v.Inspector; _timeline.End = v.End; _timeline.Span = v.Span; _timeline.Live = v.Live; _selected = v.Selected; _timeline.Selected = v.Selected;
         _timeline.SetSelection(v.SelectionStart, v.SelectionEnd);
+        _timeline.Peer=v.Peer;
         _timeline.ControlKinds.Clear(); foreach (var kind in v.ControlKinds) _timeline.ControlKinds.Add(kind);
         _timeline.ShowSources=v.ShowSources; _timeline.ShowDistanceListeners=v.ShowListeners; _timeline.ShowBaseListeners=v.ShowBase;
     }
@@ -447,11 +493,12 @@ public sealed partial class MainWindow : Window
     {
         SaveView(); _navigation.Clear();_categoryId="";_categoryName="";_filterException=null;_logFollowing=true;_logFrozen=[]; _session = session; _playing = false; _selected = null; _timeline.Selected = null; _timeline.SetSelection(null,null); _filter.Text = ""; _timeline.Live = !session.IsReplay;
         _timeline.Span = 30; _timeline.End = Math.Max(30, session.LastTime); _timeline.VerticalOffset = 0;
+        _timeline.Peer=null;
         RestoreView(); _lastTotal = -1; _lastSupplementTotal = -1; _sessionSignature = ""; Refresh(); Inspector();
     }
     private void SelectEvent(WireEvent item)
     {
-        _selected = item; _timeline.Selected = item;
+        _selected = item; _timeline.Selected = item; _timeline.Peer=null;
         if(_mode=="Logs" && !_updatingLog && _events.ItemsSource is {} rows) {
             _updatingLog=true;
             try {_events.SelectedItem=rows.Cast<ListBoxItem>().FirstOrDefault(row=>row.Tag is WireEvent value && value.session==item.session && value.seq==item.seq);}
@@ -516,6 +563,7 @@ public sealed partial class MainWindow : Window
             selected = _selected?.seq, start = _timeline.Start, end = _timeline.End, span = _timeline.Span, timeOrigin = _timeline.TimeOrigin,
             controlKinds = _timeline.ControlKinds.ToArray(), showSources = _timeline.ShowSources, showListeners = _timeline.ShowDistanceListeners,
             selectionStart = _timeline.SelectionStart, selectionEnd = _timeline.SelectionEnd,
+            comparison = _timeline.Comparison?.Summary, overlapMs=_timeline.Comparison is {Complete:true} pair?pair.Overlap*1000:(double?)null,
             recording = _session != null && RecordingTargets(_session).Any(s => s.Recording), connected = _session?.Connected ?? false,
             inspector = _showInspector, diagnostics = _diagnostics, width = Bounds.Width, height = Bounds.Height, dpi = 96 * RenderScaling,
             category = _categoryName, navigationDepth = _navigation.Count, logQuery = _logQuery, logFollowing = _logFollowing,
@@ -572,6 +620,14 @@ public sealed partial class MainWindow : Window
             case "select":
                 if (!long.TryParse(value, out var seq)) throw new ArgumentException("select 需要事件 seq");
                 SelectEvent(_snapshot.FirstOrDefault(e => e.seq == seq) ?? throw new ArgumentException("事件不在当前缓存中")); break;
+            case "compare":
+                if(!long.TryParse(value,out var peerSeq) || _snapshot.FirstOrDefault(e=>e.seq==peerSeq) is not {} peer)
+                    throw new ArgumentException("compare 需要第二个播放事件的 seq");
+                if(!_timeline.CompareWith(peer))throw new ArgumentException("请在声音时间线选择两个不同的播放实例");
+                break;
+            case "focus-cue":
+                if(_selected==null || !_timeline.ZoomCue(_selected))throw new ArgumentException("请在声音时间线选择播放实例");
+                break;
             case "range":
                 var range = (value ?? "").Split(':', ',');
                 if (range.Length != 2 || !double.TryParse(range[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var start) || !double.TryParse(range[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var end) || !double.IsFinite(start) || !double.IsFinite(end) || end <= start) throw new ArgumentException("range 格式为 start:end，单位秒");
@@ -598,14 +654,16 @@ public sealed partial class MainWindow : Window
         _collector.Sessions.Where(s => !s.IsReplay && s.ClientId == selected.ClientId && s.CaptureId == selected.CaptureId).ToArray();
     private void Fit()
     {
-        var history = _session?.Snapshot() ?? _snapshot;
+        var events=_mode=="Timeline" && _timeline.Peer!=null?_snapshot:_session?.Snapshot() ?? _snapshot;
+        var history = events
+            .Where(e=>e.time>=_timeline.TimeOrigin && !e.baseline && !CueCatalogIndex.IsMetadata(e)).ToArray();
         if (history.Length == 0) return;
         var min = history.Min(e => e.time); var max = history.Max(e => e.time);
         _timeline.Span = Math.Max(1, max - min) * 1.05; _timeline.End = max + _timeline.Span * .025; _timeline.Live = false;
         _timeline.InvalidateVisual(); UpdateRange();
     }
     private void ReturnLive()
-    { if(_timeline.SpatialHistory!=null){_timeline.SpatialHistory=null;_timeline.FitSpatial();} _timeline.Live = true; _lastTotal = -1; }
+    { if(_timeline.SpatialHistory!=null){_timeline.SpatialHistory=null;_timeline.FitSpatial();} _timeline.Peer=null;_timeline.Live = true; _lastTotal = -1; }
     private void ToggleView()
     {
         if (_session is null) return;
@@ -703,6 +761,7 @@ public sealed partial class MainWindow : Window
                 card.Children.Add(heading);
                 _sessions.Children.Add(card);
             }
+            Responsive();
         }
         if (_session is { } s)
         {
@@ -719,18 +778,24 @@ public sealed partial class MainWindow : Window
             var connection=replay?"历史记录":s.Connected?"已连接":"已断开";
             _states.Text=recordingErrors.Length>0?$"{connection} · 自动日志异常"
                 : unavailableNative!=null?"原生未就绪 · SDK 已连接"
-                : recordingCount>0?$"●  正在记录 · {recordingCount} 个通道":connection;
+                : recordingCount>0?$"●  {(recordingTargets.Any(t=>t.Capturing)?"采集中":connection)}   ·   记录中 {recordingCount} 通道":connection;
+            ToolTip.SetTip(_sessionTitle,_sessionTitle.Text+" · "+_sessionSubtitle.Text);
+            ToolTip.SetTip(_sessionSubtitle,_sessionSubtitle.Text);
             _states.Foreground=recordingErrors.Length>0?_p.Error:unavailableNative!=null?_p.Signal:recordingCount>0?_p.Good:_p.Muted;
             _states.TextTrimming = TextTrimming.CharacterEllipsis;
             ToolTip.SetTip(_states, (recordingErrors.Length>0?string.Join("\n",recordingErrors):_states.Text)+"\n"+connectionDetails);
             var supplements = !string.IsNullOrEmpty(s.ClientId) && !string.IsNullOrEmpty(s.CaptureId) && !s.IsReplay && ClientCardPresentation.Channel(s)=="native"
                 ? sessions.Where(other=>other!=s && other.ClientId==s.ClientId && other.CaptureId==s.CaptureId && !other.IsReplay && ClientCardPresentation.Channel(other)=="sdk").ToArray() : [];
             var supplementTotal=supplements.Sum(other=>other.Total);
-            if (_lastTotal != s.Total || _lastSupplementTotal != supplementTotal)
+            // Pin the current bounded view while measuring. Recording and counters
+            // continue independently, even if a short Cue ages out of the live queue.
+            var pinned=_mode=="Timeline" && !_timeline.Live && _timeline.Peer!=null && _lastTotal>=0;
+            if (!pinned && (_lastTotal != s.Total || _lastSupplementTotal != supplementTotal))
             {
                 _lastTotal=s.Total; _lastSupplementTotal=supplementTotal;
                 var previousCatalogSequence=_snapshot.Where(e=>CueCatalogIndex.IsMetadata(e)||e.kind=="cue-info").Select(e=>Math.Abs(e.seq)).DefaultIfEmpty().Max();
                 var nativeEvents=s.ViewSnapshot();
+                _timeline.RetainedFrom=Math.Max(s.TimeOrigin,s.IsReplay?0:s.OldestRetainedTime);
                 _snapshot=ClientTimelineProjection.Combine(nativeEvents,supplements.SelectMany(other=>other.ViewSnapshot()).ToArray());
                 if(previousCatalogSequence!=_snapshot.Where(e=>CueCatalogIndex.IsMetadata(e)||e.kind=="cue-info").Select(e=>Math.Abs(e.seq)).DefaultIfEmpty().Max())
                     _lastInspectorEnd=double.NaN;
@@ -792,6 +857,16 @@ public sealed partial class MainWindow : Window
     }
     private void UpdateRange()
     {
+        _overview?.InvalidateVisual();
+        if(_mode=="Timeline" && _timeline.Comparison is {} comparison && _timeline.SelectionStart==null)
+        {
+            _range.Foreground=_p.Selection;
+            _range.Text=comparison.Summary+"     ·     Esc 退出对比";
+            ToolTip.SetTip(_range,comparison.Summary+"\n按 Voice 分配与释放的并集计算，非实际可听时长。点击任一轨道退出对比。");
+            return;
+        }
+        _range.Foreground=_p.Muted;
+        ToolTip.SetTip(_range,"时间窗口可包含已结束的历史记录；钟表时间由接收锚点估算");
         _range.Text=_timeline.SelectionStart is { } a && _timeline.SelectionEnd is { } b && Math.Abs(a-b)>.000001
             ? $"选区  {_timeline.DisplayStamp(Math.Min(a,b))} — {_timeline.DisplayStamp(Math.Max(a,b))}  ·  {Math.Abs(b-a):0.000} 秒"
             : $"{_timeline.DisplayStamp(_timeline.Start)} — {_timeline.DisplayStamp(_timeline.End)}  ·  {_timeline.ViewSpan:0.#} 秒";
@@ -802,7 +877,10 @@ public sealed partial class MainWindow : Window
         // Bus meters describe the global mix, independently of Cue and category filters.
         var globalBuses = _mode == "Mixing";
         var query = globalBuses ? "" : (_filter.Text ?? "").Trim();
-        var filtered = _snapshot.Where(e => query.Length == 0 || $"{e.kind} {e.name} {e.objectId} {e.detail}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var exactCue=query.StartsWith("cue=",StringComparison.OrdinalIgnoreCase)?query[4..]:null;
+        var filtered = query.Length==0?_snapshot:exactCue!=null
+            ? _snapshot.Where(e=>e.entity=="cue" && e.kind=="request" && e.name==exactCue).ToArray()
+            : _snapshot.Where(e => $"{e.kind} {e.name} {e.objectId} {e.detail}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (query.Length > 0)
         {
             // Keep lifecycle counterparts: a name filter must not erase a confirmed stop.
@@ -963,7 +1041,7 @@ public sealed partial class MainWindow : Window
             if(playback.End!=null)Field("结束播放", playback.EndedAt is {} stopped?WallTime(stopped,clockSession):playback.End!=null?"实例已结束，声部释放时间未记录":"—");
             var elapsedLabel=playback.UnknownStart?"本次观测":playback.End==null?"已播放":"播放历时";
             var elapsed=playback.UnknownStart&&!playback.HasEvidenceGap&&AssociationPresentation.Anchor(playback) is {} first?Math.Max(0,Math.Min(inspectedAt,playback.InstanceEndedAt??inspectedAt)-first.time):playback.DurationAt(inspectedAt);
-            Field(elapsedLabel,elapsed is {} duration?$"{duration:0.000} 秒":playback.Voices.Length==0&&playback.End==null?"尚未开始":"未完整记录");
+            Field(elapsedLabel,elapsed is {} duration?TimelineControl.DurationLabel(duration):playback.Voices.Length==0&&playback.End==null?"尚未开始":"未完整记录");
             ToolTip.SetTip(details.Children.Last(),"按原始事件时钟计算，截止当前观测位置，可能包含暂停或间隔；起点未知时仅计本次观测时长。");
             var cueInfo=configuredCue;
             Field("Cue 时长",cueInfo==null?"未获取":cueInfo.value<0?"无限／不定长":$"{cueInfo.value/1000:0.000} 秒");
@@ -977,6 +1055,7 @@ public sealed partial class MainWindow : Window
                 if(cause?.Request is {} causeRequest) { var row=(Grid)details.Children.Last();row.ColumnDefinitions=new ColumnDefinitions(UiMetrics.InspectorActionColumns);var button=IconAction("定位触发此结束的播放实例",IconKind.Locate,()=>Navigate("Timeline",causeRequest,true));button.Width=28;button.Height=28;button.Tag="cause:"+cause.Id;Grid.SetColumn(button,2);row.Children.Add(button); }
             }
             AddAssociations(details,e,playback);
+            if(_mode=="Timeline")AddPlaybackActions(details,playback);
             AddPlaybackSpatial(details,playback,configuredCue);
             var playerDetails=new StackPanel {Spacing=UiMetrics.Space1};
             var playerRow=new Grid {ColumnDefinitions=new ColumnDefinitions("*,Auto"),ColumnSpacing=UiMetrics.Space2,MinHeight=UiMetrics.IconTarget};

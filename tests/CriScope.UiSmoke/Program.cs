@@ -970,6 +970,28 @@ public sealed class SmokeApp : Application
                         "展开Voice后仍可定位汇总中被重叠的精确声部起点");
                     window.Width=980;Click(Field<Button>("_detailsToggle"));await Task.Delay(300);
                     File.WriteAllBytes(Path.GetFullPath(".local/ui-check/tracks-preview-narrow.png"),window.CapturePng("window"));
+                    string PreviewSeq(string id)=>previewEvents.Single(x=>x.kind=="request"&&x.objectId=="preview-"+id).seq.ToString();
+                    window.Width=1480;
+                    window.ApplyUiAction("theme","light");
+                    window.ApplyUiAction("select",PreviewSeq("footsteps"));
+                    window.ApplyUiAction("compare",PreviewSeq("music"));
+                    Check(Math.Abs(State().GetProperty("overlapMs").GetDouble()-630)<.001,
+                        "先合并同一实例的重叠 Voice，再累计三个分离的活动区间");
+                    await Task.Delay(250);
+                    File.WriteAllBytes(Path.GetFullPath(".local/ui-check/v013-measure.png"),window.CapturePng("window"));
+                    window.ApplyUiAction("compare",PreviewSeq("click"));
+                    Check(State().GetProperty("comparison").GetString()!.Contains("间隔 680 ms"),"独立短音效按最近声部边界计算间隔");
+                    window.ApplyUiAction("compare",PreviewSeq("unknown"));
+                    Check(State().GetProperty("overlapMs").ValueKind==JsonValueKind.Null,"未知起点和采集缺口不伪造零重叠");
+                    window.ApplyUiAction("select",PreviewSeq("click"));
+                    window.ApplyUiAction("focus-cue",null);
+                    Check(State().GetProperty("comparison").ValueKind==JsonValueKind.Null &&
+                        State().GetProperty("span").GetDouble()==2 && !State().GetProperty("live").GetBoolean(),
+                        "切换实例退出对比，短声音可聚焦到两秒范围");
+                    Click(Field<StackPanel>("_details").GetVisualDescendants().OfType<Button>().Single(b=>ToolTip.GetTip(b)?.ToString()=="同名实例"));
+                    Check(State().GetProperty("filter").GetString()=="cue=UI_Click","同名实例按 Cue 名精确筛选");
+                    window.ApplyUiAction("back",null);
+                    Check(State().GetProperty("filter").GetString()==""&&State().GetProperty("span").GetDouble()==2,"同名实例支持返回到原始聚焦范围");
 
                     // Minimized capture from the reported Windows Player session. Native ids include epoch prefixes;
                     // the first ACF catalog had not reached the receiver, while associated CueInfo was already available.

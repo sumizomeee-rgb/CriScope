@@ -156,9 +156,10 @@ public sealed partial class MainWindow
 
     private Border InspectorSection(string title,string tag)
     {
-        var caption=Label(title,UiMetrics.CaptionSize,_p.Muted);caption.FontWeight=FontWeight.SemiBold;
+        var caption=Label(title,14,_p.Text);caption.FontWeight=FontWeight.SemiBold;
         return new Border {Tag=tag,
-            Margin=new Thickness(0,22,0,8),Child=caption};
+            BorderBrush=_p.Border,BorderThickness=new Thickness(0,1,0,0),
+            Padding=new Thickness(0,12,0,0),Margin=new Thickness(0,10,0,7),Child=caption};
     }
 
     private void ArrangePlaybackFacts(StackPanel content)
@@ -196,7 +197,7 @@ public sealed partial class MainWindow
             {
                 var measured=value.Text?.Any(char.IsDigit)==true;
                 value.FontSize=measured?26:14;
-                value.FontWeight=measured?FontWeight.Medium:FontWeight.Normal;
+                value.FontWeight=measured?FontWeight.SemiBold:FontWeight.Normal;
                 value.Foreground=measured?_p.Text:_p.Muted;
             }
             Insert(elapsed);

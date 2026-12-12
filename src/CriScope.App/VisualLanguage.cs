@@ -3,12 +3,13 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using CriScope.Core;
 namespace CriScope.App;
-    internal enum IconKind { None, More, Sun, Moon, Locate, Timeline, Controls, Mixer, Space, Resources, Log, Back, Pause, Play, Live, Fit, Open, Export, Down, Details, CueSheet, Source, Listener, Stop, Selector, Block, Beat, Sequence, ClockTime, RelativeTime, Close, Search, Check, ChevronRight }
+    internal enum IconKind { None, More, Sun, Moon, Locate, Timeline, Controls, Mixer, Space, Resources, Log, Back, Pause, Play, Live, Fit, Open, Export, Down, Details, CueSheet, Source, Listener, Stop, Selector, Block, Beat, Sequence, ClockTime, RelativeTime, Close, Search, Check, ChevronRight, Clients }
 
 internal enum SemanticColor { Text, Muted, Selected, Started, Ended, Warning, Aisac, Selector, Block, Beat, Sequence, Source, Listener }
 internal static class VisualLanguage
 {
     internal static string Path(IconKind icon)=>icon switch {
+        IconKind.Clients=>"M3,4 H21 V17 H3 Z M12,17 V21 M7,21 H17",
         IconKind.Close=>"M6,6 L18,18 M18,6 L6,18",
         IconKind.Search=>"M10.5,3 A7.5,7.5 0 1 1 10.49,3 M16,16 L21,21",
         IconKind.Check=>"M5,12 L10,17 L20,6",

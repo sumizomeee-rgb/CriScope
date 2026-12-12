@@ -77,6 +77,7 @@ Live 窗口限制为 120 秒或 120,000 条；回放每文件最多 2,000,000 �
 | GET `/screenshot` | 应用自身渲染的 PNG |
 | GET `/screenshot?panel=timeline` | 时间线区域 PNG；还支持 window/workspace/sessions/inspector/details/diagnostics，隐藏面板拒绝截图 |
 | POST `/ui/action` | `{"action":"workspace","value":"AISAC"}` 等视图操作 |
+| POST `/ui/action` | 声音时间线先 `select`，用 `focus-cue` 聚焦，或用 `compare` 传入另一实例的事件 seq。状态返回 `comparison` 和 `overlapMs`，未比较或缺失时为 null，已确认无重叠为 0。 |
 | POST `/native/connect` | `{"host":"127.0.0.1","port":2002}` |
 | POST `/native/disconnect` | `{"session":"..."}` |
 
